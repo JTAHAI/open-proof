@@ -1,0 +1,22 @@
+cff-version: 1.2.0
+message: "If you use Open Proof, please cite it as below."
+title: "Open Proof: vendor-neutral benchmarks for governed AI orchestration"
+type: software
+authors:
+  - name: "Mainely Code LLC"
+version: "0.1.0"
+license: Apache-2.0
+repository-code: "https://github.com/JTAHAI/open-proof"
+keywords:
+  - ai-agents
+  - benchmark
+  - llm-evaluation
+  - multi-agent-orchestration
+  - agent-reliability
+  - reproducibility
+  - ai-governance
+  - human-in-the-loop
+abstract: >-
+  Open Proof is an independently executable benchmark suite that tests whether an AI system delivers
+  the correct outcome, proves it with executable oracles and signed receipts, recovers from crashes
+  without repeating model calls, keeps protected data from leaving, and respects human approval gates.

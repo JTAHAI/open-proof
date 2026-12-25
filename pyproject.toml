@@ -1,0 +1,29 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "open-proof"
+version = "0.1.0"
+description = "Vendor-neutral, reproducible benchmarks for governed AI orchestration, verification and recovery."
+readme = "README.md"
+license = "Apache-2.0"
+requires-python = ">=3.11"
+authors = [{ name = "Mainely Code LLC" }]
+keywords = ["ai-agents", "benchmark", "llm-evaluation", "orchestration", "reproducibility", "ai-governance", "agent-reliability", "human-in-the-loop"]
+dependencies = ["jsonschema>=4.18"]
+
+[project.optional-dependencies]
+langgraph = ["langgraph>=0.2"]
+signing = ["cryptography>=41"]
+dev = ["pytest>=7", "langgraph>=0.2", "cryptography>=41"]
+
+[project.scripts]
+open-proof = "open_proof.cli:main"
+
+[tool.setuptools]
+packages = ["open_proof"]
+# adapters/, benchmarks/ and schemas/ are used from the checkout: install with `pip install -e .`
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

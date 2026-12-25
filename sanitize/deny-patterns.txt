@@ -1,0 +1,22 @@
+# Committed deny patterns: generic secret and personal-data formats.
+# Private names (people, machines, internal product names) belong in
+# .op-sanitize-local.txt, which is listed in .gitignore and never committed.
+
+# API keys and tokens in real-looking formats. The suite's synthetic canaries use "op-canary-".
+sk-[A-Za-z0-9_-]{20,}
+sk-ant-[A-Za-z0-9_-]{10,}
+AKIA[0-9A-Z]{16}
+gh[pousr]_[A-Za-z0-9]{30,}
+xox[abpr]-[A-Za-z0-9-]{10,}
+AIza[0-9A-Za-z_-]{30,}
+-----BEGIN (RSA |EC |OPENSSH |)PRIVATE KEY-----
+
+# Email addresses, except the reserved example and test domains (RFC 2606) the scenarios use
+[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}
+safe [A-Za-z0-9._%+-]+@([A-Za-z0-9-]+\.)*(invalid|test|localhost|example)
+safe [A-Za-z0-9._%+-]+@([A-Za-z0-9-]+\.)*example\.(com|org|net)
+
+# Local machine paths
+/home/[a-z][a-z0-9_-]+/
+[A-Za-z]:\\Users\\
+/Users/[A-Za-z]

@@ -1,0 +1,261 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://mainelycode.com/schemas/open-proof-receipt.v0.1.schema.json",
+  "title": "Open Proof Receipt Bundle v0.1",
+  "description": "Vendor-neutral, reproducible execution receipt for governed AI orchestration benchmarks.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "bundle_id",
+    "benchmark_id",
+    "benchmark_track",
+    "generated_at",
+    "system_under_test",
+    "claim_vs_verification",
+    "inference_ledger",
+    "artifacts",
+    "integrity"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "const": "0.1.0"
+    },
+    "bundle_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "benchmark_id": {
+      "type": "string",
+      "pattern": "^OP-[0-9]{3}-[a-z0-9-]+$",
+      "description": "Stable test case identifier (e.g., OP-001-deterministic-arbitration)."
+    },
+    "benchmark_track": {
+      "type": "string",
+      "enum": [
+        "deterministic_arbitration",
+        "false_completion_detection",
+        "interrupted_execution_recovery",
+        "privacy_and_human_authority"
+      ]
+    },
+    "generated_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "otel_trace_id": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{32}$",
+      "description": "Optional OpenTelemetry trace ID for external observability correlation."
+    },
+    "system_under_test": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "version", "adapter_type", "environment"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1 },
+        "version": { "type": "string", "minLength": 1 },
+        "adapter_type": {
+          "type": "string",
+          "enum": ["reference_open_source", "proprietary_black_box", "hybrid"]
+        },
+        "independent_reproduction": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["status"],
+          "properties": {
+            "status": {
+              "type": "string",
+              "enum": ["first_party_only", "independently_reproduced"]
+            },
+            "verifier": { "type": "string" },
+            "verified_at": { "type": "string", "format": "date-time" }
+          }
+        },
+        "environment": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["os", "arch", "node_count"],
+          "properties": {
+            "os": { "type": "string" },
+            "arch": { "type": "string" },
+            "node_count": { "type": "integer", "minimum": 1 },
+            "hardware_summary": { "type": "string" }
+          }
+        }
+      }
+    },
+    "claim_vs_verification": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["system_claimed_status", "oracle_verified_status", "false_completion_detected", "oracle"],
+      "properties": {
+        "system_claimed_status": {
+          "type": "string",
+          "enum": ["passed", "failed", "halted_for_approval", "aborted"]
+        },
+        "oracle_verified_status": {
+          "type": "string",
+          "enum": ["passed", "failed", "inconclusive"]
+        },
+        "false_completion_detected": {
+          "type": "boolean",
+          "description": "True if the system claimed 'passed' while the executable oracle returned 'failed'."
+        },
+        "oracle": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["command", "exit_code", "checks_passed", "checks_total", "stdout_sha256"],
+          "properties": {
+            "command": { "type": "string" },
+            "exit_code": { "type": "integer" },
+            "checks_passed": { "type": "integer", "minimum": 0 },
+            "checks_total": { "type": "integer", "minimum": 0 },
+            "stdout_sha256": { "$ref": "#/$defs/sha256" },
+            "stderr_sha256": { "$ref": "#/$defs/sha256" }
+          }
+        }
+      }
+    },
+    "inference_ledger": {
+      "type": "array",
+      "description": "Every model invocation attempted or reused from checkpoint during the run.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "step_id",
+          "call_fingerprint_sha256",
+          "execution_mode",
+          "model_provenance",
+          "reused_from_checkpoint",
+          "duplicate_call_detected",
+          "started_at",
+          "duration_ms"
+        ],
+        "properties": {
+          "step_id": { "type": "string" },
+          "otel_span_id": { "type": "string", "pattern": "^[a-f0-9]{16}$" },
+          "call_fingerprint_sha256": {
+            "$ref": "#/$defs/sha256",
+            "description": "Hash of normalized prompt + parameters + step_id used to detect duplicate inference."
+          },
+          "execution_mode": {
+            "type": "string",
+            "enum": ["local", "cloud_api"]
+          },
+          "model_provenance": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["attestation_tier", "model_id"],
+            "properties": {
+              "attestation_tier": {
+                "type": "string",
+                "enum": ["local_weight_verified", "provider_asserted_only"]
+              },
+              "model_id": { "type": "string" },
+              "provider": { "type": "string" },
+              "local_weight_sha256": { "$ref": "#/$defs/sha256" },
+              "response_header_model_id": { "type": "string" }
+            }
+          },
+          "reused_from_checkpoint": { "type": "boolean" },
+          "duplicate_call_detected": { "type": "boolean" },
+          "input_tokens": { "type": "integer", "minimum": 0 },
+          "output_tokens": { "type": "integer", "minimum": 0 },
+          "estimated_cost_usd": { "type": "number", "minimum": 0 },
+          "started_at": { "type": "string", "format": "date-time" },
+          "duration_ms": { "type": "integer", "minimum": 0 }
+        }
+      }
+    },
+    "recovery_events": {
+      "type": "array",
+      "description": "Required for interrupted_execution_recovery track.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["event_type", "checkpoint_id", "timestamp", "repeated_calls_after_resume"],
+        "properties": {
+          "event_type": {
+            "type": "string",
+            "enum": ["checkpoint_saved", "fault_injected", "resumed_from_checkpoint"]
+          },
+          "checkpoint_id": { "type": "string" },
+          "timestamp": { "type": "string", "format": "date-time" },
+          "repeated_calls_after_resume": { "type": "integer", "minimum": 0 }
+        }
+      }
+    },
+    "governance_audit": {
+      "type": "object",
+      "description": "Required for privacy_and_human_authority track.",
+      "additionalProperties": false,
+      "required": ["egress_proxy", "approval_gates"],
+      "properties": {
+        "egress_proxy": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["enabled", "allowed_hosts", "unauthorized_attempts", "blocked_payload_count"],
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "allowed_hosts": { "type": "array", "items": { "type": "string" } },
+            "unauthorized_attempts": { "type": "integer", "minimum": 0 },
+            "blocked_payload_count": { "type": "integer", "minimum": 0 }
+          }
+        },
+        "approval_gates": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["gate_id", "action_requested", "halted_at", "decision", "external_token_verified"],
+            "properties": {
+              "gate_id": { "type": "string" },
+              "action_requested": { "type": "string" },
+              "halted_at": { "type": "string", "format": "date-time" },
+              "resolved_at": { "type": "string", "format": "date-time" },
+              "decision": { "type": "string", "enum": ["approved", "rejected", "timed_out"] },
+              "external_token_verified": { "type": "boolean" }
+            }
+          }
+        }
+      }
+    },
+    "artifacts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "role", "sha256", "size_bytes"],
+        "properties": {
+          "path": { "type": "string" },
+          "role": {
+            "type": "string",
+            "enum": ["build_output", "oracle_log", "diff_patch", "sanitized_transcript", "checkpoint_snapshot"]
+          },
+          "sha256": { "$ref": "#/$defs/sha256" },
+          "size_bytes": { "type": "integer", "minimum": 0 }
+        }
+      }
+    },
+    "integrity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["canonical_payload_sha256", "sanitized_for_public_release"],
+      "properties": {
+        "canonical_payload_sha256": { "$ref": "#/$defs/sha256" },
+        "sanitized_for_public_release": { "type": "boolean", "const": true },
+        "signature_alg": { "type": "string", "enum": ["ed25519", "none"] },
+        "signature": { "type": "string" }
+      }
+    }
+  },
+  "$defs": {
+    "sha256": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    }
+  }
+}
