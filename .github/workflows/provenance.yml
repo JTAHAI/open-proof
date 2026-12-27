@@ -1,0 +1,142 @@
+name: Verify and attest Open Proof v0.1.0
+on:
+  workflow_dispatch:
+    inputs:
+      archive_sha256:
+        description: Archive digest from the approved release record
+        required: true
+        type: string
+      signer_fingerprint:
+        description: Trusted SSH signing fingerprint from an independent channel (SHA256 prefix)
+        required: true
+        type: string
+
+permissions: {}
+
+jobs:
+  qualify:
+    if: >-
+      github.repository == 'JTAHAI/open-proof' &&
+      github.event.repository.private == false &&
+      github.ref == 'refs/heads/main' &&
+      inputs.archive_sha256 == '31890a6a4d454e13d4e37214ba4b73c726bb56b3ed6f6055f5bdc093acb85bb4'
+    permissions:
+      contents: read
+    uses: JTAHAI/open-proof/.github/workflows/ci.yml@4e536fa78b118506a3f5dee4ee310e68dbd674ce
+
+  attest:
+    needs: qualify
+    if: >-
+      needs.qualify.result == 'success' &&
+      github.repository == 'JTAHAI/open-proof' &&
+      github.event.repository.private == false &&
+      github.ref == 'refs/heads/main' &&
+      inputs.archive_sha256 == '31890a6a4d454e13d4e37214ba4b73c726bb56b3ed6f6055f5bdc093acb85bb4'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - name: Confirm the exact public repository, release and tag object
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          api=repos/JTAHAI/open-proof
+          test "$(gh api "$api" --jq 'select(.id==1511218941 and .private==false) | .visibility')" = public
+          gh api "$api/releases/tags/v0.1.0" > "$RUNNER_TEMP/release.json"
+          jq -e '.id==498336986 and .tag_name=="v0.1.0" and .draft==false and .prerelease==false and .published_at!=null and
+            ([.assets[] | select(.state=="uploaded") | .name] | sort) ==
+            (["ARCHIVE.sha256","MANIFEST.sha256","open-proof-paired-review-e99a92f5.tar.gz","ARCHIVE.sha256.sig","RELEASE-SIGNER.pub"] | sort)
+            and (.assets|length)==5' "$RUNNER_TEMP/release.json"
+          tag=$(gh api "$api/git/ref/tags/v0.1.0" --jq 'select(.object.type=="tag") | .object.sha')
+          [[ "$tag" =~ ^[0-9a-f]{40}$ ]]
+          test "$(gh api "$api/git/tags/$tag" --jq 'select(.tag=="v0.1.0" and .object.type=="commit" and .verification.verified==true) | .object.sha')" = '5196db3b3433b1512fb5004078af303683938250'
+          printf '%s' "$tag" > "$RUNNER_TEMP/tag-id"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 5196db3b3433b1512fb5004078af303683938250
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Verify the signed annotated tag and the detached checksum signature
+        shell: bash
+        env:
+          APPROVED_KEY: ${{ inputs.signer_fingerprint }}
+        run: |
+          set -euo pipefail
+          [[ "$APPROVED_KEY" =~ ^SHA256:[a-zA-Z0-9+/]{43}$ ]]
+          git fetch --no-tags --depth=1 https://github.com/JTAHAI/open-proof.git refs/tags/v0.1.0:refs/tags/v0.1.0
+          test "$(git rev-parse refs/tags/v0.1.0)" = "$(cat "$RUNNER_TEMP/tag-id")"
+          test "$(git rev-parse refs/tags/v0.1.0^{commit})" = '5196db3b3433b1512fb5004078af303683938250'
+          work="$RUNNER_TEMP/published"
+          mkdir "$work"
+          for name in open-proof-paired-review-e99a92f5.tar.gz ARCHIVE.sha256 MANIFEST.sha256 ARCHIVE.sha256.sig RELEASE-SIGNER.pub; do
+            curl -fsSL --proto '=https' --proto-redir '=https' --max-filesize 250000 --max-time 60 "https://github.com/JTAHAI/open-proof/releases/download/v0.1.0/$name" -o "$work/$name"
+            test "sha256:$(sha256sum "$work/$name" | cut -d' ' -f1)" = "$(jq -r --arg file "$name" '.assets[] | select(.name==$file) | .digest' "$RUNNER_TEMP/release.json")"
+          done
+          python3.12 -I - "$work" <<'PY'
+          import pathlib,re,sys
+          root=pathlib.Path(sys.argv[1])
+          data=(root/'RELEASE-SIGNER.pub').read_bytes()
+          if len(data)>16384 or not re.fullmatch(rb'(?:ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(?:256|384|521)|sk-(?:ssh-ed25519|ecdsa-sha2-nistp256)@openssh[.]com) [A-Za-z0-9+/]+={0,2}\n?',data):
+              raise SystemExit('Expected one comment-free SSH public key')
+          (root/'allowed').write_bytes(b'release-manager '+data.rstrip()+b'\n')
+          PY
+          test "$(ssh-keygen -lf "$work/RELEASE-SIGNER.pub" -E sha256 | awk '{print $2}')" = "$APPROVED_KEY"
+          git -c gpg.ssh.allowedSignersFile="$work/allowed" verify-tag refs/tags/v0.1.0
+          ssh-keygen -Y verify -I release-manager -f "$work/allowed" -n open-proof-release -s "$work/ARCHIVE.sha256.sig" < "$work/ARCHIVE.sha256"
+          test "$(sha256sum "$work/ARCHIVE.sha256" | cut -d' ' -f1)" = '0802fbcc214fad94110eb526da861b46563486d49761d338e72325e73bb7d3aa'
+          (cd "$work" && sha256sum --strict -c ARCHIVE.sha256)
+          git for-each-ref --format='%(contents:subject)' refs/tags/v0.1.0 | grep -Fx 'Open Proof v0.1.0'
+          git for-each-ref --format='%(contents:body)' refs/tags/v0.1.0 | grep -Fx 'ARCHIVE.sha256 0802fbcc214fad94110eb526da861b46563486d49761d338e72325e73bb7d3aa'
+      - name: Rebuild three times from the reviewed Git objects and compare each published file
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = '5196db3b3433b1512fb5004078af303683938250'
+          test "$(git rev-parse HEAD^{tree})" = 'd7a267c032c5a1eeb35e9020833df4c5460383c4'
+          python3.12 -I -B - <<'PY'
+          import gzip, hashlib, io, os, pathlib, subprocess, tarfile
+          def h(b): return hashlib.sha256(b).hexdigest()
+          def must(ok,reason):
+              if not ok: raise RuntimeError(reason)
+          prefix='open-proof-paired-review-e99a92f5'
+          listing=subprocess.check_output(['git','ls-tree','-rz','HEAD']).split(b'\0')[:-1]
+          files={}
+          for row in listing:
+              mode,kind,object_id=row.split(b'\t',1)[0].split()
+              must((mode,kind)==(b'100644',b'blob'),'unexpected member')
+              files[row.split(b'\t',1)[1].decode()]=subprocess.check_output(['git','cat-file','blob',object_id])
+          must(len(files)==len(listing)==88,'file count')
+          def build():
+              buffer=io.BytesIO()
+              with gzip.GzipFile(fileobj=buffer,mode='wb',filename='',mtime=0,compresslevel=9) as stream:
+                  with tarfile.open(fileobj=stream,mode='w',format=tarfile.USTAR_FORMAT) as tar:
+                      for key,payload in sorted(files.items()):
+                          info=tarfile.TarInfo(prefix+'/'+key)
+                          info.size=len(payload)
+                          info.mtime=0
+                          info.mode=0o644
+                          tar.addfile(info,io.BytesIO(payload))
+              return buffer.getvalue()
+          archive=build()
+          must(archive==build()==build() and h(archive)=='31890a6a4d454e13d4e37214ba4b73c726bb56b3ed6f6055f5bdc093acb85bb4','archive mismatch')
+          manifest=''.join(h(b)+'  '+prefix+'/'+k+'\n' for k,b in sorted(files.items())).encode()
+          side=(h(archive)+'  '+prefix+'.tar.gz\n'+h(manifest)+'  MANIFEST.sha256\n').encode()
+          must(h(manifest)=='913d22373fe7995f504f29605dea1feda52db8c5629f9108342ec5e9f0c663f1' and h(side)=='0802fbcc214fad94110eb526da861b46563486d49761d338e72325e73bb7d3aa','checksum mismatch')
+          root=pathlib.Path(os.environ['RUNNER_TEMP'])/'built'
+          root.mkdir()
+          for k,b in {prefix+'.tar.gz':archive,'MANIFEST.sha256':manifest,'ARCHIVE.sha256':side}.items():
+              (root/k).write_bytes(b)
+          PY
+          for name in open-proof-paired-review-e99a92f5.tar.gz ARCHIVE.sha256 MANIFEST.sha256; do
+            cmp "$RUNNER_TEMP/built/$name" "$RUNNER_TEMP/published/$name"
+          done
+      - name: Attest the three matching assets
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
+        with:
+          subject-path: '${{ runner.temp }}/built/*'
+          create-storage-record: false
