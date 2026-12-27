@@ -22,7 +22,7 @@ jobs:
       inputs.archive_sha256 == '31890a6a4d454e13d4e37214ba4b73c726bb56b3ed6f6055f5bdc093acb85bb4'
     permissions:
       contents: read
-    uses: JTAHAI/open-proof/.github/workflows/ci.yml@4e536fa78b118506a3f5dee4ee310e68dbd674ce
+    uses: JTAHAI/open-proof/.github/workflows/ci.yml@9cff662b84b905e0a927957a054bcc31e9f67805
 
   attest:
     needs: qualify
