@@ -1,33 +1,168 @@
-name: ci
-
-# Manual only (Actions tab > ci > Run workflow), so nothing runs or bills without a deliberate choice.
-# Linux is the official benchmark environment; macOS and Windows jobs are experimental.
+name: Open Proof qualification
 on:
   workflow_dispatch:
+    inputs:
+      scope:
+        type: choice
+        description: Select the release job or the complete cross-platform matrix
+        options: [release, matrix]
+        default: release
+        required: true
+  workflow_call:
 
 permissions:
   contents: read
 
 jobs:
-  test:
+  qualification:
+    if: github.repository == 'JTAHAI/open-proof' && github.event.repository.private == false && github.ref == 'refs/heads/main'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
     strategy:
       fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
-        python: ["3.11", "3.12", "3.13"]
-    runs-on: ${{ matrix.os }}
-    continue-on-error: ${{ matrix.os != 'ubuntu-latest' }}
-    timeout-minutes: 20
+      matrix: ${{ fromJSON(inputs.scope == 'matrix' && '{"os":["ubuntu-24.04","macos-latest","windows-latest"],"python":["3.11","3.12","3.13"]}' || '{"os":["ubuntu-24.04"],"python":["3.12"]}') }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 5196db3b3433b1512fb5004078af303683938250
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
           python-version: ${{ matrix.python }}
-      - name: Install (locked, hash-checked)
+      - name: Verify the 88 files and run every Linux test offline
+        if: runner.os == 'Linux'
+        shell: bash
         run: |
-          python -m pip install --require-hashes -r requirements-lock.txt
-          python -m pip install --no-deps --no-build-isolation -e .
-      - name: Tests
-        run: python -m pytest -q
-      - name: Leak scan
-        run: open-proof scan .
+          set -euo pipefail
+          test "$(id -u)" != 0
+          test "$(git rev-parse HEAD)" = '5196db3b3433b1512fb5004078af303683938250'
+          test "$(git rev-parse HEAD^{tree})" = 'd7a267c032c5a1eeb35e9020833df4c5460383c4'
+          work=$(mktemp -d /tmp/proof-XXXXXX)
+          mkdir "$work/src"
+          git checkout-index --all --prefix="$work/src/"
+          python -m venv "$work/env"
+          "$work/env/bin/python" -m pip install --disable-pip-version-check --no-cache-dir --only-binary=:all: --require-hashes -r requirements-lock.txt
+          "$work/env/bin/python" -m pip install --no-cache-dir --no-deps --no-build-isolation -e .
+          "$work/env/bin/python" -m pip check
+          # Create private mounts and a loopback-only network. Drop privileges before running any project code.
+          sudo -n /usr/bin/unshare --net --mount --propagation private -- /bin/bash -euc '
+            /usr/sbin/ip link set lo up
+            cd "$1/src"
+            /usr/bin/mount --bind . .
+            /usr/bin/mount -o remount,bind,ro .
+            exec /usr/bin/setpriv --reuid="$2" --regid="$3" --clear-groups --no-new-privs \
+              /usr/bin/env -i PATH="$1/env/bin:/usr/bin:/bin" LANG=C.UTF-8 TZ=UTC HOME="$1" TMPDIR="$1" LD_LIBRARY_PATH="$4" \
+              OPEN_PROOF_REQUIRE_SANDBOX=1 PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 PYTHONDONTWRITEBYTECODE=1 PYTHONNOUSERSITE=1 \
+              PIP_NO_INDEX=1 PIP_DISABLE_PIP_VERSION_CHECK=1 LANGSMITH_TRACING=false OTEL_SDK_DISABLED=true \
+              "$1/env/bin/python" -B -
+          ' isolated "$work" "$(id -u)" "$(id -g)" "${LD_LIBRARY_PATH:-}" <<'PY'
+          from pathlib import Path
+          import gzip,hashlib,io,importlib.metadata as md,json,os,socket,stat,subprocess,sys,tarfile,time,xml.etree.ElementTree as ET
+          from packaging.requirements import Requirement
+          def must(ok,message):
+              if not ok: raise RuntimeError(message)
+          def h(b): return hashlib.sha256(b).hexdigest()
+          must(sys.version_info[:2] in ((3,11),(3,12),(3,13)) and os.getuid()!=0 and {i[1] for i in socket.if_nameindex()}=={'lo'},'unprivileged offline Linux required')
+          prefix="open-proof-paired-review-e99a92f5"
+          import shutil
+          original=Path.cwd()
+          must(os.statvfs(original).f_flag & os.ST_RDONLY, 'source mount must be read-only')
+          def inventory():
+              raw={}
+              for p in sorted(Path('.').rglob('*')):
+                  must(not p.is_symlink(),'unexpected link')
+                  if p.is_dir(): continue
+                  must(stat.S_ISREG(p.stat().st_mode) and p.stat().st_nlink==1,'regular files only')
+                  raw[p.as_posix()]=p.read_bytes()
+              hashes={k:h(v) for k,v in raw.items()}
+              must(len(raw)==88 and h(json.dumps(hashes,sort_keys=True).encode())=='e99a92f56f4af4afc7c73ea114b1b0aeaeaa848cbf5e1532941c5fcc5d907d7e','member mismatch')
+              return raw
+          files=inventory()
+          copy=original.parent/'suite'
+          shutil.copytree(original,copy,copy_function=shutil.copyfile)
+          os.chdir(copy)
+          must(files==inventory(),'working tree mismatch')
+          # Keep each file writable for process-mode integrity tests. Directory entries stay fixed.
+          for directory in [copy,*copy.rglob('*')]:
+              if directory.is_dir(): directory.chmod(0o555)
+          must(os.access('benchmarks/OP-001-deterministic-arbitration/oracle.py',os.W_OK),'test fixture must be writable')
+          count=0
+          for line in files['requirements-lock.txt'].decode().splitlines():
+              if not line or not line[0].isalpha(): continue
+              req=Requirement(line.rstrip(' \\'))
+              if req.marker and not req.marker.evaluate(): continue
+              must(md.version(req.name) in req.specifier,'dependency mismatch '+req.name)
+              count+=1
+          must(count>40,'incomplete lock')
+          print('Linux dependencies checked against version pins',count)
+          def build():
+              buffer=io.BytesIO()
+              with gzip.GzipFile(fileobj=buffer,mode='wb',filename='',mtime=0,compresslevel=9) as stream:
+                  with tarfile.open(fileobj=stream,mode='w',format=tarfile.USTAR_FORMAT) as tar:
+                      for key,payload in sorted(files.items()):
+                          info=tarfile.TarInfo(prefix+'/'+key)
+                          info.size=len(payload)
+                          info.mtime=0
+                          info.mode=0o644
+                          tar.addfile(info,io.BytesIO(payload))
+              return buffer.getvalue()
+          archive=build()
+          must(archive==build()==build() and h(archive)=='31890a6a4d454e13d4e37214ba4b73c726bb56b3ed6f6055f5bdc093acb85bb4','archive mismatch')
+          manifest=''.join(h(b)+'  '+prefix+'/'+k+'\n' for k,b in sorted(files.items())).encode()
+          side=(h(archive)+'  '+prefix+'.tar.gz\n'+h(manifest)+'  MANIFEST.sha256\n').encode()
+          must(h(manifest)=='913d22373fe7995f504f29605dea1feda52db8c5629f9108342ec5e9f0c663f1' and h(side)=='0802fbcc214fad94110eb526da861b46563486d49761d338e72325e73bb7d3aa','checksum mismatch')
+          print('88 files, three builds, both checksum files verified',h(archive),flush=True)
+          def py(*args,limit=60):
+              subprocess.run([sys.executable,'-B',*args],check=True,stdin=subprocess.DEVNULL,timeout=limit)
+          py('-m','pip','check')
+          py('-c','import sys; from open_proof.isolation import sandbox_available; sys.exit(int(not sandbox_available()))')
+          py('-m','open_proof.cli','scan','.')
+          start=time.monotonic()
+          results=copy.parent/'results.xml'
+          py('-m','pytest','-q','-ra','-p','no:cacheprovider','--tb=short','--junitxml='+str(results),limit=600)
+          elapsed=time.monotonic()-start
+          root=ET.parse(results)
+          ids=sorted((t.get('classname'),t.get('name')) for t in root.iter('testcase'))
+          digest=h(json.dumps(ids).encode())
+          must(0<elapsed<=600 and len(set(ids))==len(ids)==190 and not any(list(root.iter(k)) for k in ('error','failure','skipped')),'incomplete suite')
+          must(digest=='d421a74ad218ccfb1da3ec456030a33e7fb9762b3774829ce84d48257c4f99e1','test identity drift')
+          py('-m','open_proof.cli','scan','.')
+          must(files==inventory(),'writable test tree changed')
+          os.chdir(original)
+          must(files==inventory(),'immutable release changed')
+          for directory in [copy, *copy.rglob('*')]:
+              if directory.is_dir(): directory.chmod(0o755)
+          print('QUALIFIED',json.dumps(dict(seconds=round(elapsed,3),tests=len(ids),test_digest=digest,skipped=0,errors=0,failures=0,archive=h(archive),xml=h(results.read_bytes()),builds=3,scans=2,files=len(files)),sort_keys=True))
+          PY
+      - name: Check the exact release on experimental platforms
+        if: runner.os != 'Linux'
+        shell: bash
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+          PYTEST_DISABLE_PLUGIN_AUTOLOAD: '1'
+          LANGSMITH_TRACING: 'false'
+          OTEL_SDK_DISABLED: 'true'
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = '5196db3b3433b1512fb5004078af303683938250'
+          test "$(git rev-parse HEAD^{tree})" = 'd7a267c032c5a1eeb35e9020833df4c5460383c4'
+          python -m venv ../proof-venv
+          if [ "$RUNNER_OS" = Windows ]; then
+            py=../proof-venv/Scripts/python.exe
+          else
+            py=../proof-venv/bin/python
+          fi
+          "$py" -m pip install --no-cache-dir --only-binary=:all: --require-hashes -r requirements-lock.txt
+          "$py" -m pip install --no-cache-dir --no-deps --no-build-isolation -e .
+          "$py" -m pip check
+          "$py" -B -m open_proof.cli scan .
+          "$py" -B - <<'PY'
+          import subprocess,sys,xml.etree.ElementTree as ET
+          out = '../proof-results.xml'
+          subprocess.run([sys.executable,'-B','-m','pytest','-q','-ra','--junitxml='+out],timeout=600,check=True)
+          xml = ET.parse(out)
+          if not list(xml.iter('testcase')) or any(list(xml.iter(s)) for s in ('error','failure','skipped')):
+              raise SystemExit('Incomplete experimental platform suite')
+          PY
+          "$py" -B -m open_proof.cli scan .
+          git diff --exit-code HEAD
